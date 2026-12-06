@@ -40,7 +40,7 @@ S3_ENABLED = bool(AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY and S3_BUCKET_NAME
 # Change the model here (or set GEMINI_MODEL in .env).
 GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-3.8-flash").strip()
 GEMINI_FALLBACK_MODEL = os.getenv("GEMINI_FALLBACK_MODEL", "gemini-3.5-flash-lite").strip()
-FILE_PROCESSING_TIMEOUT_S = 300   # max wait for uploaded video to become ACTIVE
+FILE_PROCESSING_TIMEOUT_S = int(os.getenv("FILE_PROCESSING_TIMEOUT_S", "1200"))   # max wait for uploaded video to become ACTIVE
 POLL_INTERVAL_S = 3
 ENABLE_PROSE_POLISH = os.getenv("ENABLE_PROSE_POLISH", "true").strip().lower() in ("1", "true", "yes")
 
