@@ -69,13 +69,29 @@
     alertBox.hidden = false;
   }
 
+  const isReviewOpen = () => Boolean(activeSessionId) || Boolean(segmentsReviewEl && !segmentsReviewEl.hidden);
+
+  function syncUploadLock(loading = Boolean(currentGenerationAbortCtrl)) {
+    const reviewOpen = isReviewOpen();
+    const locked = loading || reviewOpen;
+    btn.disabled = locked || !selectedFile;
+    btn.classList.toggle("loading", loading);
+    btnLabel.textContent = loading
+      ? "Generating..."
+      : (reviewOpen ? "Complete or cancel review" : "Generate report");
+    input.disabled = locked;
+    dropzone.classList.toggle("disabled", locked);
+  }
+
   // File selection
   function setFile(file) {
+    if (currentGenerationAbortCtrl || isReviewOpen()) return;
     alertBox.hidden = true;
     if (!file) return;
     const ext = file.name.slice(file.name.lastIndexOf(".")).toLowerCase();
     if (!ALLOWED.includes(ext) && !file.type.startsWith("video/")) {
-      selectedFile = null; btn.disabled = true; chip.hidden = true;
+      selectedFile = null; chip.hidden = true;
+      syncUploadLock(false);
       showAlert("error", `Unsupported file type. Please choose one of: ${ALLOWED.join(", ")}`);
       return;
     }
@@ -83,14 +99,18 @@
     chipName.textContent = file.name;
     chipSize.textContent = fmtSize(file.size);
     chip.hidden = false;
-    btn.disabled = false;
+    syncUploadLock(false);
   }
   input.addEventListener("change", () => setFile(input.files[0]));
   ["dragenter", "dragover"].forEach((ev) => dropzone.addEventListener(ev, (e) => {
-    e.preventDefault(); dropzone.classList.add("drag"); }));
+    e.preventDefault();
+    if (!currentGenerationAbortCtrl && !isReviewOpen()) dropzone.classList.add("drag");
+  }));
   ["dragleave", "drop"].forEach((ev) => dropzone.addEventListener(ev, (e) => {
     e.preventDefault(); dropzone.classList.remove("drag"); }));
-  dropzone.addEventListener("drop", (e) => setFile(e.dataTransfer.files[0]));
+  dropzone.addEventListener("drop", (e) => {
+    if (!currentGenerationAbortCtrl && !isReviewOpen()) setFile(e.dataTransfer.files[0]);
+  });
 
   // Progress steps & bar
   function setProgress(pct, label) {
@@ -108,10 +128,7 @@
   }
 
   function setLoading(on) {
-    btn.disabled = on || !selectedFile;
-    btn.classList.toggle("loading", on);
-    btnLabel.textContent = on ? "Generating..." : "Generate report";
-    input.disabled = on;
+    syncUploadLock(on);
     stepsEl.hidden = !on;
     progressContainer.hidden = !on;
     if (cancelBtn) cancelBtn.hidden = !on;
@@ -173,7 +190,7 @@
       input.value = "";
       chip.hidden = true;
       dropzone.hidden = false;
-      btn.disabled = true;
+      syncUploadLock(false);
 
       stepsEl.hidden = true;
       progressContainer.hidden = true;
@@ -226,29 +243,39 @@
   $("dl-txt").addEventListener("click", () => current && downloadTranscript(current));
   if (dlAllPdfsBtn) {
     dlAllPdfsBtn.addEventListener("click", () => {
-      batchReports.forEach((rep, idx) => {
+      batchReports.filter((r) => r && r.pdf_base64).forEach((rep, idx) => {
         setTimeout(() => downloadPdf(rep), idx * 250);
       });
     });
   }
 
-  function renderBatchBar() {
+  function renderBatchBar(slotMeta = null) {
     if (!batchBarEl || !batchTabsEl || !batchCountEl) return;
-    if (batchReports.length <= 1) {
+    const total = slotMeta ? slotMeta.length : batchReports.length;
+    if (total <= 1) {
       batchBarEl.hidden = true;
       batchTabsEl.innerHTML = "";
       return;
     }
     batchBarEl.hidden = false;
-    batchCountEl.textContent = `${batchReports.length} independent company reports generated`;
-    batchTabsEl.innerHTML = batchReports.map((rep, idx) => {
-      const seg = rep.segment || {};
+    const readyCount = batchReports.filter((r) => r && r.pdf_base64).length;
+    batchCountEl.textContent = readyCount === total
+      ? `${total} independent company reports generated`
+      : `${readyCount} of ${total} reports ready`;
+
+    batchTabsEl.innerHTML = Array.from({ length: total }, (_, idx) => {
+      const rep = batchReports[idx];
+      const meta = slotMeta ? slotMeta[idx] : null;
+      const seg = (rep && rep.segment) || meta || {};
+      const label = (rep && rep.company) || seg.company_name || `Presentation ${idx + 1}`;
       const ts = seg.start_time ? `${seg.start_time}${seg.end_time ? "–" + seg.end_time : ""}` : "";
       const active = idx === activeBatchIndex;
+      const isPending = !rep && !(meta && meta.error);
+      const isErr = Boolean(!rep && meta && meta.error);
       return `
-        <button class="batch-tab" role="tab" type="button" data-idx="${idx}" aria-selected="${active ? "true" : "false"}">
-          <span>${idx + 1}. ${esc(rep.company)}</span>
-          ${ts ? `<span class="tab-ts">${esc(ts)}</span>` : ""}
+        <button class="batch-tab ${isPending ? "pending" : ""} ${isErr ? "failed" : ""}" role="tab" type="button" data-idx="${idx}" aria-selected="${active ? "true" : "false"}" ${!rep ? "disabled" : ""}>
+          <span>${idx + 1}. ${esc(label)}</span>
+          ${isPending ? `<span class="tab-ts">Generating…</span>` : isErr ? `<span class="tab-ts">Failed</span>` : (ts ? `<span class="tab-ts">${esc(ts)}</span>` : "")}
         </button>
       `;
     }).join("");
@@ -257,11 +284,11 @@
   if (batchTabsEl) {
     batchTabsEl.addEventListener("click", (e) => {
       const tab = e.target.closest("button.batch-tab[data-idx]");
-      if (!tab) return;
+      if (!tab || tab.disabled) return;
       const idx = Number(tab.dataset.idx);
       if (!isNaN(idx) && batchReports[idx]) {
         activeBatchIndex = idx;
-        renderBatchBar();
+        renderBatchBar(window.__ehaBatchMeta || null);
         renderReport(batchReports[idx]);
       }
     });
@@ -1143,6 +1170,7 @@
     reportEl.hidden = true;
     if (segmentsReviewEl) segmentsReviewEl.hidden = false;
     renderSegmentCards();
+    syncUploadLock(false);
   }
 
   function uploadAndDetectLocal(file, signal) {
@@ -1210,54 +1238,126 @@
     const selected = segments.filter((s) => s.include !== false);
     if (!selected.length) throw new Error("Select at least one presentation.");
 
-    setStep(1);
-    let currentPct = 50;
-    setProgress(currentPct, `Generating ${selected.length} independent report${selected.length > 1 ? "s" : ""}...`);
-    timer = setInterval(() => {
-      if (currentPct < 82) {
-        currentPct += 1.0;
-        setProgress(currentPct, `Analysing ${selected.length} presentation${selected.length > 1 ? "s" : ""} independently...`);
-      } else if (currentPct < 95) {
-        currentPct += 0.4;
-        setStep(2);
-        setProgress(currentPct, "Verifying figures and building PDF report(s)...");
-      }
-    }, 1200);
+    const cfg = await checkAppConfig();
+    const maxWorkers = Math.max(1, Math.min(Number(cfg?.batch_max_workers || 3), selected.length));
+    const total = selected.length;
 
-    const res = await fetch("/generate-batch-reports", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        session_id: sessionId,
-        segments: selected.map((s) => ({
-          include: true,
-          company_name: String(s.company_name || "").trim(),
-          presenter_name_and_designation: String(s.presenter_name_and_designation || "").trim(),
-          award_category: String(s.award_category || "").trim(),
-          start_time: String(s.start_time || "00:00").trim(),
-          end_time: String(s.end_time || "").trim(),
-          user_edited: Boolean(s.user_edited),
-        })),
-      }),
-      signal,
-    });
-    clearInterval(timer);
-    const body = await parseResponsePayload(res, "Batch generation failed");
-    if (!res.ok || body.status !== "success" || !Array.isArray(body.reports) || !body.reports.length) {
-      throw new Error(getErrorMessage(res, body, "Batch report generation failed."));
+    batchReports = new Array(total).fill(null);
+    const slotMeta = selected.map((s) => ({
+      company_name: String(s.company_name || "").trim(),
+      start_time: String(s.start_time || "00:00").trim(),
+      end_time: String(s.end_time || "").trim(),
+      error: null,
+    }));
+    window.__ehaBatchMeta = slotMeta;
+    activeBatchIndex = 0;
+
+    let completed = 0;
+    let firstShown = false;
+    const inFlightNames = new Set();
+
+    const refreshProgress = () => {
+      const pct = 50 + (completed / total) * 48;
+      const activeList = Array.from(inFlightNames).slice(0, 3).join(", ");
+      const label = completed >= total
+        ? "Done!"
+        : activeList
+          ? `${completed} of ${total} reports ready — Generating ${activeList}...`
+          : `Generating ${total} independent reports...`;
+      setStep(completed > 0 ? 2 : 1);
+      setProgress(pct, label);
+    };
+
+    refreshProgress();
+
+    let nextIdx = 0;
+    const runWorker = async () => {
+      while (nextIdx < total) {
+        if (signal?.aborted) throw new DOMException("Aborted", "AbortError");
+        const idx = nextIdx++;
+        const s = selected[idx];
+        const cname = slotMeta[idx].company_name || `Presentation ${idx + 1}`;
+        inFlightNames.add(cname);
+        refreshProgress();
+
+        try {
+          const res = await fetch("/generate-segment-report", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              session_id: sessionId,
+              index: idx + 1,
+              total,
+              segment: {
+                include: true,
+                company_name: cname,
+                presenter_name_and_designation: String(s.presenter_name_and_designation || "").trim(),
+                award_category: String(s.award_category || "").trim(),
+                start_time: slotMeta[idx].start_time,
+                end_time: slotMeta[idx].end_time,
+                user_edited: Boolean(s.user_edited),
+              },
+            }),
+            signal,
+          });
+          const body = await parseResponsePayload(res, `Failed to generate ${cname}`);
+          if (!res.ok || body.status !== "success") {
+            throw new Error(getErrorMessage(res, body, `Failed to generate ${cname}.`));
+          }
+
+          batchReports[idx] = body;
+          saveHistory(body);
+          if (!firstShown) {
+            firstShown = true;
+            activeBatchIndex = idx;
+            renderReport(body);
+          }
+          renderBatchBar(slotMeta);
+        } catch (err) {
+          if (err.name === "AbortError" || signal?.aborted) throw err;
+          slotMeta[idx].error = err.message || "Failed";
+          renderBatchBar(slotMeta);
+        } finally {
+          inFlightNames.delete(cname);
+          completed += 1;
+          refreshProgress();
+        }
+      }
+    };
+
+    try {
+      await Promise.all(Array.from({ length: maxWorkers }, () => runWorker()));
+    } finally {
+      activeSessionId = null;
+      pendingSegments = [];
+      fetch("/discard-session", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ session_id: sessionId }),
+      }).catch(() => {});
     }
 
-    activeSessionId = null;
-    pendingSegments = [];
+    const validReports = batchReports.filter(Boolean);
+    if (!validReports.length) {
+      const firstErr = slotMeta.find((m) => m.error)?.error || "Batch report generation failed.";
+      throw new Error(firstErr);
+    }
+    const failedNames = slotMeta.filter((m) => m.error).map((m) => m.company_name);
+    if (failedNames.length) {
+      showAlert("info", `Generated ${validReports.length} of ${total} reports. Failed: ${failedNames.join(", ")}.`);
+    }
+
+    batchReports = validReports;
+    window.__ehaBatchMeta = null;
+    if (!firstShown) {
+      activeBatchIndex = 0;
+      renderReport(batchReports[0]);
+    } else {
+      activeBatchIndex = Math.max(0, batchReports.indexOf(current));
+    }
+    renderBatchBar();
     setProgress(100, "Done!");
     setStep(3);
-
-    batchReports = body.reports;
-    activeBatchIndex = 0;
-    // Save in reverse so presentation #1 sits at the top of Recent reports
-    [...batchReports].reverse().forEach((rep) => saveHistory(rep));
-    renderBatchBar();
-    renderReport(batchReports[0]);
   }
 
   if (segConfirmBtn) {
@@ -1290,7 +1390,7 @@
   // Submit
   form.addEventListener("submit", async (e) => {
     e.preventDefault();
-    if (!selectedFile) return;
+    if (!selectedFile || currentGenerationAbortCtrl || isReviewOpen()) return;
     discardActiveSession();
     alertBox.hidden = true;
     setLoading(true);

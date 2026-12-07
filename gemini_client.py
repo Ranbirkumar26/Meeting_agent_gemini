@@ -191,7 +191,7 @@ def get_client() -> genai.Client:
     if _CLIENT is None:
         _CLIENT = genai.Client(
             api_key=config.GEMINI_API_KEY,
-            http_options=types.HttpOptions(client_args={"timeout": 240.0}),
+            http_options=types.HttpOptions(client_args={"timeout": 360.0}),
         )
     return _CLIENT
 
@@ -279,7 +279,12 @@ def normalize_analysis(data: dict) -> dict:
     award_category = config.resolve_official_category(award_category_raw)
     awards_edition = _clean(raw_comp.get("awards_edition"), config.DEFAULT_AWARDS_EDITION)
     industry = _clean(raw_comp.get("industry"), "Not specified")
-    employee_headcount = _clean(raw_comp.get("employee_headcount"), "Not specified")
+    employee_headcount = re.sub(
+        r"\b(?:passionate|dedicated|talented|dynamic|vibrant|amazing|world-class)\s+",
+        "",
+        _clean(raw_comp.get("employee_headcount"), "Not specified"),
+        flags=re.IGNORECASE,
+    ).strip() or "Not specified"
     year_of_establishment = _clean(raw_comp.get("year_of_establishment"), "Not specified")
     presenter_name_and_designation = _clean(raw_comp.get("presenter_name_and_designation"), "Not specified")
 
@@ -410,8 +415,9 @@ _BUZZWORD_RE = re.compile(
     r"industry-leading|transformative|holistic|robust|pioneering|sanctuary|"
     r"architecture|ecosystem|enhance|enhanced|enhancements|furthermore|moreover|"
     r"contextualise|contextualize|commencing|leverage|utilize|facilitate|empower|"
-    r"streamline|elevate|enablement|experiential|immersive|comprehensive|commended)\b|"
-    r"\bend-to-end\b|\bmoving\s+forward\b)",
+    r"streamline|elevate|enablement|experiential|immersive|comprehensive|commended|"
+    r"remarkable|exceptional|encompass|encompassing|encompassed|unmistakable)\b|"
+    r"\bdeep\s+appreciation\b|\bend-to-end\b|\bmoving\s+forward\b)",
     re.IGNORECASE,
 )
 _US_SPELLING_RE = re.compile(r"\b(?:centered|favorably|formalize)\b", re.IGNORECASE)
@@ -429,7 +435,8 @@ _TRAILING_ING_RE = re.compile(
 _CAUSAL_LEAP_RE = re.compile(
     r"(?:directly\s+(?:enhances|increases|boosts|drove|caused)\s+(?:output|productivity|revenue|growth)|"
     r"well-?being\s+directly\s+(?:increases|boosts|drives|enhances)|"
-    r"\bcontributed\s+to\s+lifting\b)",
+    r"\bcontributed\s+to\s+lifting\b|"
+    r"\bcreates\s+(?:exceptional\s+|strong\s+)?(?:loyalty|engagement|retention|satisfaction)\b)",
     re.IGNORECASE,
 )
 _UPBEAT_CLOSER_RE = re.compile(
@@ -569,7 +576,7 @@ HUMAN VOICE, READABILITY & ANTI-SLOP RULES:
 2. Natural sentence-length variation (avoid parataxis): do NOT write strings of medium 12–18 word sentences back to back. Mix sentence lengths the way a sharp colleague writing a briefing note would — an occasional short, punchy sentence next to a longer one with a subordinate clause ("because", "while", "although") or a semicolon. Never put 3+ sentences of similar word count in a row. A short sentence must still carry real information (a fact, a figure, a named outcome) — never a contentless filler stub like "Routine matters here.", "Pay data remains scarce.", "Coaching costs nothing.", "Real submissions replace guesswork.", or "Outside bodies took note." Delete any sentence that could be cut without losing a fact.
 3. Natural human punctuation: include 3 or 4 natural semicolons (`;`) to join related clauses into longer 30–40 word sentences, plus 2 or 3 brief parentheticals (`(...)`) across the full report; use zero em-dashes (`—`).
 4. Active voice & clean grammar: rewrite passive bloat into active human subjects (e.g. "Managers check in informally during onboarding rather than at set 30-, 60-, and 90-day points.").
-5. Banned words & phrases (0 occurrences allowed): delete or replace "Moving forward", "Looking ahead", "Going forward", "serves as", "acts as", "stands as", "functions as", "features" (use "has"/"is"), "immersive", "comprehensive", "end-to-end", "enablement", "experiential", "solid", "the panel", "commended", "delve", "foster", "fostering", "enhance", "enhanced", "enhancements", "furthermore", "moreover", "additionally", "systematically", "contextualise", "commencing", "robust", "holistic", "pivotal", "vital", "crucial", "showcase", "underscore", "highlight".
+5. Banned words & phrases (0 occurrences allowed): delete or replace "Moving forward", "Looking ahead", "Going forward", "serves as", "acts as", "stands as", "functions as", "features" (use "has"/"is"), "immersive", "comprehensive", "end-to-end", "enablement", "experiential", "solid", "the panel", "commended", "delve", "foster", "fostering", "enhance", "enhanced", "enhancements", "furthermore", "moreover", "additionally", "systematically", "contextualise", "commencing", "robust", "holistic", "pivotal", "vital", "crucial", "showcase", "underscore", "highlight", "ecosystem", "remarkable", "exceptional", "encompass", "unmistakable", "deep appreciation".
 6. Word repetition cap: use the word "structured" AT MOST ONCE in the entire prose (excluding quoted proper names like 'Structured Warmth'), and avoid repeating "across" or "framework" in every paragraph.
 7. Zero trailing ', [verb]-ing' glosses: never end a sentence with ", representing...", ", recording...", ", noting...", ", reaching...", ", providing...", ", aligning...", ", leaving...", ", allowing...", ", ensuring...", ", generating...", ", yielding...", or ", rebuilding...". Delete redundant tails or split into a short sentence.
 8. Advisory Conclusion (strengths first, no "must", no next-steps recap): `conclusion` must lead with the organisation's specific, demonstrated strengths and achievements (not a generic opener) — do NOT echo the wording of `executive_overview` verbatim, and do NOT tell management what they "must" do. Only add a second sentence naming a concrete next priority if it is not already a restatement of `suggested_next_steps` (for example, "Livrichy rebuilt its sales team from 5 to 65 agents while lifting 90-day retention to 89%. Raising survey completion past 66.2% is the clearest remaining gap.").
@@ -747,6 +754,10 @@ def _generate_with_model_fallback(
                     or "deadline" in err_str
                     or "timeout" in err_str
                     or "timed out" in err_str
+                    or "readerror" in err_str
+                    or "connecterror" in err_str
+                    or "no route to host" in err_str
+                    or "connection reset" in err_str
                 )
                 if is_transient and has_fallback:
                     log.warning(
@@ -825,16 +836,29 @@ def normalize_detected_presentations(data: dict) -> dict:
     }
 
 
+def _make_video_part(file_obj: Any, fps: float | None = None) -> Any:
+    """Attach Gemini VideoMetadata(fps=...) when supported; fall back to raw file_obj."""
+    uri = getattr(file_obj, "uri", None)
+    if fps and fps > 0 and uri:
+        mime = getattr(file_obj, "mime_type", None) or "video/mp4"
+        return types.Part(
+            file_data=types.FileData(file_uri=uri, mime_type=mime),
+            video_metadata=types.VideoMetadata(fps=fps),
+        )
+    return file_obj
+
+
 def detect_presentations(path: Path, ref: dict) -> dict:
     """Upload recording to Gemini File API and detect all distinct company presentations and boundaries."""
     client = get_client()
     file_obj = upload_and_wait(client, path, ref)
     cat_names = "\n".join(f"- {c['name']}" for c in config.EHA_CONFIRMED_CATEGORIES)
     prompt_text = _DETECTION_PROMPT_TEMPLATE.replace("{CATEGORY_NAMES}", cat_names)
+    video_part = _make_video_part(file_obj, fps=getattr(config, "GEMINI_DETECT_FPS", 0.2))
 
     response, used_model = _generate_with_model_fallback(
         client,
-        contents=[file_obj, prompt_text],
+        contents=[video_part, prompt_text],
         response_schema=PresentationDetectionResult,
         temperature=0.0,
     )
@@ -854,10 +878,11 @@ def analyze_video(path: Path, ref: dict, focus_hint: str = "", isolated_segment:
     client = get_client()
     file_obj = upload_and_wait(client, path, ref)
     prompt_text = build_prompt(focus_hint=focus_hint, isolated_segment=isolated_segment)
+    video_part = _make_video_part(file_obj, fps=getattr(config, "GEMINI_ANALYZE_FPS", 0.5))
 
     response, used_model = _generate_with_model_fallback(
         client,
-        contents=[file_obj, prompt_text],
+        contents=[video_part, prompt_text],
         response_schema=EHAReportAnalysis,
         temperature=0.0,
     )

@@ -27,11 +27,13 @@ from emailer import EmailError, is_valid_email, send_report
 from gemini_client import ConfigError, GeminiProcessingError
 from pipeline import (
     cleanup_session,
+    resolve_session_info,
     resolve_session_video,
     run_batch_pipeline,
     run_detect_presentations,
     run_pipeline,
     run_pipeline_s3,
+    run_single_segment_report,
     safe_delete_temp,
     stage_session_video,
 )
@@ -89,6 +91,7 @@ def app_config() -> dict:
         "max_upload_mb": config.MAX_UPLOAD_MB,
         "allowed_extensions": sorted(list(config.VIDEO_EXTENSIONS)),
         "categories": [c["name"] for c in config.EHA_CONFIRMED_CATEGORIES],
+        "batch_max_workers": config.BATCH_MAX_WORKERS,
     }
 
 
@@ -324,7 +327,7 @@ async def detect_presentations_endpoint(file: UploadFile = File(...)):
         session_id, staged_path = stage_session_video(temp_path, original_name)
         log.info("Staged %s (%.1f MB) as session %s for presentation detection", original_name, size / 1e6, session_id)
 
-        detected = await run_in_threadpool(run_detect_presentations, staged_path, False)
+        detected = await run_in_threadpool(run_detect_presentations, staged_path, False, session_id)
         return {
             "status": "success",
             "session_id": session_id,
@@ -378,7 +381,7 @@ async def detect_s3_presentations_endpoint(req: S3AnalyzeRequest):
             return stage_session_video(temp_path, original_name)
 
         session_id, staged_path = await run_in_threadpool(_dl_and_stage)
-        detected = await run_in_threadpool(run_detect_presentations, staged_path, False)
+        detected = await run_in_threadpool(run_detect_presentations, staged_path, False, session_id)
         return {
             "status": "success",
             "session_id": session_id,
@@ -415,10 +418,50 @@ async def detect_s3_presentations_endpoint(req: S3AnalyzeRequest):
         await run_in_threadpool(s3_client.delete_s3_object, req.key)
 
 
+class SegmentGenerateRequest(BaseModel):
+    session_id: str
+    segment: BatchSegmentItem
+    index: int = 1
+    total: int = 1
+
+
+@app.post("/generate-segment-report")
+async def generate_segment_report_endpoint(req: SegmentGenerateRequest):
+    """Generate one independent company report from a staged session without deleting the session."""
+    try:
+        video_path, original_name, is_optimized = resolve_session_info(req.session_id)
+    except ValueError as exc:
+        return error(400, str(exc))
+
+    try:
+        result = await run_in_threadpool(
+            run_single_segment_report,
+            video_path,
+            original_name,
+            req.segment.model_dump(),
+            req.index,
+            req.total,
+            is_optimized,
+            False,
+        )
+        return _format_report_payload(result, original_name)
+    except ValueError as exc:
+        return error(400, str(exc))
+    except ConfigError as exc:
+        return error(500, str(exc))
+    except TimeoutError as exc:
+        return error(504, str(exc))
+    except GeminiProcessingError as exc:
+        return error(502, str(exc))
+    except Exception as exc:
+        log.exception("Unexpected error during single-segment report generation")
+        return error(500, f"Unexpected error: {exc}")
+
+
 @app.post("/generate-batch-reports")
 async def generate_batch_reports_endpoint(req: BatchGenerateRequest):
     try:
-        video_path, original_name = resolve_session_video(req.session_id)
+        video_path, original_name, is_optimized = resolve_session_info(req.session_id)
     except ValueError as exc:
         return error(400, str(exc))
 
@@ -431,6 +474,7 @@ async def generate_batch_reports_endpoint(req: BatchGenerateRequest):
             seg_dicts,
             False,
             True,
+            is_optimized,
         )
         reports = [_format_report_payload(r, original_name) for r in results]
         return {

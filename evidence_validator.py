@@ -151,6 +151,21 @@ def _metric_base_key(name: str) -> str:
     return s
 
 
+_SLIDE_REF_RE = re.compile(
+    r"(?:\s*\bon\s+Slides?\s+\d+(?:\s*[-–&,]\s*\d+)*(?:\s+[A-Z][A-Za-z0-9&/-]+(?:\s+[A-Z][A-Za-z0-9&/-]+)?)?|"
+    r"\s*\(\s*Slides?\s+\d+(?:\s*[-–&,]\s*\d+)*[^)]*\)|"
+    r"\bSlides?\s+\d+(?:\s*[-–&,]\s*\d+)*\s*[:–-]\s*)",
+    re.IGNORECASE,
+)
+
+
+def _strip_slide_refs(text: str) -> str:
+    """Remove raw slide-number references (e.g. 'on Slide 6 Impact') from report prose/context."""
+    cleaned = _SLIDE_REF_RE.sub("", text or "")
+    cleaned = re.sub(r"\s{2,}", " ", cleaned).strip(" ,;:-")
+    return cleaned
+
+
 def validate_and_filter_evidence(analysis: dict[str, Any], min_confidence: float = 0.60) -> dict[str, Any]:
     """Run all 10 evidence & accuracy checks on `analysis` (mutating confidence-filtered rows safely).
 
@@ -209,7 +224,8 @@ def validate_and_filter_evidence(analysis: dict[str, Any], min_confidence: float
         m_name = str(row.get("metric_name") or "").strip()
         base_val = str(row.get("baseline_or_previous") or "Not stated").strip()
         ach_val = str(row.get("achieved_result") or "").strip()
-        ctx_val = str(row.get("context_and_significance") or "").strip()
+        ctx_val = _strip_slide_refs(str(row.get("context_and_significance") or "").strip())
+        row["context_and_significance"] = ctx_val
         row_blob = f"{m_name} {base_val} {ach_val} {ctx_val}".lower()
 
         # Omit outcome row if it directly matches an unverified/contradicted evidence claim

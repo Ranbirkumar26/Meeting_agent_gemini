@@ -44,6 +44,16 @@ FILE_PROCESSING_TIMEOUT_S = int(os.getenv("FILE_PROCESSING_TIMEOUT_S", "1200")) 
 POLL_INTERVAL_S = 3
 ENABLE_PROSE_POLISH = os.getenv("ENABLE_PROSE_POLISH", "true").strip().lower() in ("1", "true", "yes")
 
+# --- Video Preprocessing & Gemini Sampling -----------------------------------
+VIDEO_PREPROCESS_ENABLED = os.getenv("VIDEO_PREPROCESS_ENABLED", "true").strip().lower() in ("1", "true", "yes")
+VIDEO_DETECT_MAX_HEIGHT = int(os.getenv("VIDEO_DETECT_MAX_HEIGHT", "480"))
+VIDEO_DETECT_ENCODE_FPS = float(os.getenv("VIDEO_DETECT_ENCODE_FPS", "0.5"))
+VIDEO_ANALYZE_MAX_HEIGHT = int(os.getenv("VIDEO_ANALYZE_MAX_HEIGHT", "720"))
+VIDEO_ANALYZE_ENCODE_FPS = float(os.getenv("VIDEO_ANALYZE_ENCODE_FPS", "1.0"))
+GEMINI_DETECT_FPS = float(os.getenv("GEMINI_DETECT_FPS", "0.2"))
+GEMINI_ANALYZE_FPS = float(os.getenv("GEMINI_ANALYZE_FPS", "0.5"))
+BATCH_MAX_WORKERS = max(1, int(os.getenv("BATCH_MAX_WORKERS", "3")))
+
 # --- Email -------------------------------------------------------------------
 EMAIL_PROVIDER = os.getenv("EMAIL_PROVIDER", "brevo").strip().lower()   # brevo | gmail
 # Sender address (BREVO_SENDER_EMAIL is accepted as a legacy alias).

@@ -236,3 +236,118 @@ def test_batch_pipeline_strict_cross_company_isolation_and_api_integration(monke
 
     # Session temp files were cleaned up after batch completion
     assert list(config.TEMP_DIR.glob(f"session_{session_id}*")) == []
+
+
+def test_ffmpeg_preprocess_video_downscales_and_keeps_audio():
+    ffmpeg_bin = shutil.which("ffmpeg") or "/opt/homebrew/bin/ffmpeg"
+    ffprobe_bin = shutil.which("ffprobe") or "/opt/homebrew/bin/ffprobe"
+    if not Path(ffmpeg_bin).exists():
+        pytest.skip("ffmpeg not installed on host")
+
+    src_clip = config.TEMP_DIR / "test_pre_src_1080p.mp4"
+    out_proxy = config.TEMP_DIR / "test_pre_out_720p.mp4"
+    out_slice = config.TEMP_DIR / "test_pre_slice_480p.mp4"
+    try:
+        # Generate 8s 1920x1080 @ 30fps test video with a 440Hz sine audio track
+        subprocess.run(
+            [
+                ffmpeg_bin, "-hide_banner", "-loglevel", "error", "-y",
+                "-f", "lavfi", "-i", "testsrc=size=1920x1080:rate=30:duration=8",
+                "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=44100:duration=8",
+                "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "128k",
+                str(src_clip),
+            ],
+            check=True,
+        )
+
+        # Full-video preprocessing (720p @ 1fps, mono audio)
+        ok_full = pipeline.preprocess_video(src_clip, out_proxy, max_height=720, encode_fps=1.0, crf=24)
+        assert ok_full is True
+        assert out_proxy.is_file()
+        assert out_proxy.stat().st_size < src_clip.stat().st_size
+
+        # Combined slice + preprocessing (00:01 -> 00:05 at 480p @ 0.5fps)
+        ok_slice = pipeline.preprocess_video(
+            src_clip, out_slice, max_height=480, encode_fps=0.5, crf=28, start_time="00:01", end_time="00:05"
+        )
+        assert ok_slice is True
+        assert out_slice.is_file()
+
+        if Path(ffprobe_bin).exists():
+            probe = json.loads(subprocess.check_output(
+                [ffprobe_bin, "-v", "error", "-show_streams", "-of", "json", str(out_proxy)],
+                text=True,
+            ))
+            streams = probe.get("streams") or []
+            v_streams = [s for s in streams if s.get("codec_type") == "video"]
+            a_streams = [s for s in streams if s.get("codec_type") == "audio"]
+            assert len(v_streams) == 1
+            assert int(v_streams[0]["height"]) <= 720
+            assert len(a_streams) == 1
+            assert int(a_streams[0]["channels"]) == 1
+    finally:
+        pipeline.safe_delete_temp(src_clip)
+        pipeline.safe_delete_temp(out_proxy)
+        pipeline.safe_delete_temp(out_slice)
+
+
+def test_make_video_part_attaches_fps_metadata_and_falls_back():
+    from gemini_client import _make_video_part
+
+    class _FakeFile:
+        uri = "https://generativelanguage.googleapis.com/v1beta/files/abc123"
+        mime_type = "video/mp4"
+
+    part = _make_video_part(_FakeFile(), fps=0.2)
+    assert getattr(part, "video_metadata", None) is not None
+    assert part.video_metadata.fps == 0.2
+    assert part.file_data.file_uri == _FakeFile.uri
+
+    # Mock object without .uri falls back cleanly
+    raw = {"mock": True}
+    assert _make_video_part(raw, fps=0.5) is raw
+
+
+def test_single_segment_endpoint_and_parallel_batch_isolation(monkeypatch):
+    def _fake_detect(video_path: Path, ref: dict) -> dict:
+        return normalize_detected_presentations({
+            "presentations": [
+                {"company_name": "OrgOne", "start_time": "00:00", "end_time": "05:00", "confidence": 0.96},
+                {"company_name": "OrgTwo", "start_time": "05:00", "end_time": "10:00", "confidence": 0.95},
+            ],
+            "total_duration": "10:00",
+        })
+
+    def _fake_analyze(path: Path, ref: dict, focus_hint: str = "", isolated_segment: bool = False) -> dict:
+        cname = "OrgOne" if "OrgOne" in focus_hint else "OrgTwo"
+        return normalize_analysis({
+            "company_info": {"company_name": cname, "award_category": "Best Retention Initiative"},
+            "executive_overview": f"{cname} overview.",
+            "pillars_analysis": [{"pillar_name": "Retention & Exit", "initiatives_and_practices": f"{cname} practice."}],
+            "feedback_and_next_steps": {"key_observations": ["Obs"], "areas_of_opportunity": ["Opp"], "suggested_next_steps": ["Step"]},
+            "conclusion": f"{cname} conclusion.",
+            "transcript": f"{cname} transcript.",
+        })
+
+    monkeypatch.setattr(pipeline, "detect_presentations", _fake_detect)
+    monkeypatch.setattr(pipeline, "analyze_video", _fake_analyze)
+    monkeypatch.setattr(pipeline, "preprocess_video", lambda *a, **kw: False)
+    monkeypatch.setattr(pipeline, "slice_video_segment", lambda *a, **kw: False)
+
+    client = TestClient(fastapi_app.app)
+    det = client.post(
+        "/detect-presentations",
+        files={"file": ("multi.mp4", b"\x00\x00\x00\x18ftypmp42fakebytes", "video/mp4")},
+    ).json()
+    sid = det["session_id"]
+
+    # Call /generate-segment-report for segment 1 and segment 2 (session stays alive for both!)
+    r1 = client.post("/generate-segment-report", json={"session_id": sid, "segment": det["presentations"][0], "index": 1, "total": 2})
+    r2 = client.post("/generate-segment-report", json={"session_id": sid, "segment": det["presentations"][1], "index": 2, "total": 2})
+    assert r1.status_code == 200 and r1.json()["company"] == "OrgOne"
+    assert r2.status_code == 200 and r2.json()["company"] == "OrgTwo"
+
+    # Cleanup via /discard-session removes session files
+    disc = client.post("/discard-session", json={"session_id": sid})
+    assert disc.status_code == 200
+    assert list(config.TEMP_DIR.glob(f"session_{sid}*")) == []

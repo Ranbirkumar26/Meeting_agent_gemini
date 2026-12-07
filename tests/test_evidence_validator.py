@@ -223,3 +223,25 @@ def test_long_number_grounding_and_shorthand_expansion():
     assert outcomes[1]["achieved_result"] == "~2,000 submissions"
     # "one hour" in transcript satisfies "1 Hour" without a false numerical warning
     assert not any("Recess Period" in w for w in rep["warnings"])
+
+
+def test_strips_raw_slide_references_from_outcome_context():
+    a = _supported_sample()
+    a["key_findings_and_impact"]["measurable_outcomes"] = [
+        {
+            "metric_name": "Happiness Score",
+            "baseline_or_previous": "74%",
+            "achieved_result": "82%",
+            "context_and_significance": "Reported as before-and-after KPI on Slide 6 Impact",
+        },
+        {
+            "metric_name": "Retention",
+            "baseline_or_previous": "70%",
+            "achieved_result": "84%",
+            "context_and_significance": "Annual survey comparison (Slides 4-5)",
+        },
+    ]
+    validate_and_filter_evidence(a)
+    outcomes = a["key_findings_and_impact"]["measurable_outcomes"]
+    assert outcomes[0]["context_and_significance"] == "Reported as before-and-after KPI"
+    assert outcomes[1]["context_and_significance"] == "Annual survey comparison"

@@ -203,3 +203,35 @@ def test_flags_telegraphic_filler_stubs():
     )
     warnings = quality_check(bad)
     assert any("filler stub" in w.lower() for w in warnings)
+
+
+def test_strips_promotional_adjectives_from_headcount_and_flags_exaggerated_buzzwords():
+    from gemini_client import normalize_analysis
+
+    raw = {
+        "company_info": {
+            "company_name": "Intercat Hospitality LLC",
+            "award_category": "Best Company to Work For – Large",
+            "employee_headcount": "1,800+ passionate staff",
+        },
+        "executive_overview": "Overview.",
+        "pillars_analysis": [
+            {
+                "pillar_name": "Culture",
+                "initiatives_and_practices": "Modules encompass daily training and deep appreciation.",
+            }
+        ],
+        "key_findings_and_impact": {"measurable_outcomes": []},
+        "feedback_and_next_steps": {
+            "key_observations": ["Observation one."],
+            "areas_of_opportunity": ["Area one."],
+            "suggested_next_steps": ["Step one."],
+        },
+        "conclusion": "Intercat retains staff over remarkable lifespans and creates exceptional loyalty.",
+    }
+    norm = normalize_analysis(raw)
+    assert norm["company_info"]["employee_headcount"] == "1,800+ staff"
+
+    warnings = quality_check(norm)
+    assert any("encompass" in w and "remarkable" in w and "deep appreciation" in w for w in warnings)
+    assert any("causal leap" in w.lower() for w in warnings)
